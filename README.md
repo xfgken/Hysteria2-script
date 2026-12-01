@@ -1,6 +1,6 @@
 # Hysteria 2 终端管理
 
-适用于全新 **Ubuntu 24.04 LTS** VPS，支持 **amd64 / arm64**。安装后输入 `hy2` 管理用户、订阅、流量、连接日志和服务。
+适用于全新 **Ubuntu 24.04 LTS 或 Ubuntu 26.10** VPS，支持 **amd64 / arm64**。安装后输入 `hy2` 管理用户、订阅、流量、连接日志和服务。
 
 ## 安装
 
@@ -13,11 +13,11 @@ sudo env HY2_LOCAL_BINARY="$PWD/bin/hy2-linux-$(dpkg --print-architecture)" bash
 
 准备一个子域名，例如 `v.xxxx.xx`，以及 VPS 的公网 IPv4。在服务商防火墙放行节点端口（默认 `443/UDP`）、证书验证端口（`80/TCP`）和订阅端口（`443/TCP`）。需要可交互的 SSH 终端及 root 或 sudo 权限。安装器检查已使用的端口和现有配置。
 
-在 [GitHub Releases](https://github.com/xfgken/Hysteria2-script/releases) 的 v0.1.0 发布页提供对应文件后，执行：
+在 [GitHub Releases](https://github.com/xfgken/Hysteria2-script/releases) 的 v0.1.1 发布页提供对应文件后，执行：
 
 ```bash
 curl -fL -o install.sh \
-  'https://github.com/xfgken/Hysteria2-script/releases/download/v0.1.0/install.sh'
+  'https://github.com/xfgken/Hysteria2-script/releases/download/v0.1.1/install.sh'
 sudo bash install.sh
 ```
 

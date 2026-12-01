@@ -25,11 +25,31 @@ jobs:
       - name: Check source
         run: |
           bash -n install.sh
+          bash -c 'source ./install.sh; supports_ubuntu ubuntu 24.04 && supports_ubuntu ubuntu 26.10 && ! supports_ubuntu debian 13 && ! supports_ubuntu ubuntu 22.04'
           go vet ./...
           go test -race -tags "sqlite_omit_load_extension netgo osusergo" ./...
 
+  ubuntu-26-10:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Ubuntu 26.10 packages and configuration
+        run: |
+          docker run --rm -v "$PWD:/source:ro" -w /source ubuntu:26.10 bash -ec '
+            . /etc/os-release
+            source ./install.sh
+            supports_ubuntu "$ID" "$VERSION_ID"
+            apt-get -q update -o Acquire::Retries=2
+            DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends caddy certbot curl ca-certificates iproute2
+            dpkg -L certbot | grep -E "/certbot[.]timer$"
+            certbot --version
+            domain=v.example.net
+            layout_caddy bootstrap >/tmp/Caddyfile
+            caddy validate --config /tmp/Caddyfile
+          '
+
   build:
-    needs: test
+    needs: [test, ubuntu-26-10]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     strategy:

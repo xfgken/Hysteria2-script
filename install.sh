@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 027
 
-release_version=v0.1.0
+release_version=v0.1.1
 release_repo=xfgken/Hysteria2-script
 install_dir=/usr/local/libexec/hy2
 
@@ -152,15 +152,19 @@ cleanup() {
     exit "$rc"
 }
 
+supports_ubuntu() {
+    [[ $1 == ubuntu && ( $2 == 24.04 || $2 == 26.10 ) ]]
+}
+
 install_main() {
-    [[ ${1:-} != --help ]] || { printf '用法：sudo bash install.sh\n交互式安装，支持 Ubuntu 24.04 LTS。\n'; return; }
+    [[ ${1:-} != --help ]] || { printf '用法：sudo bash install.sh\n交互式安装，支持 Ubuntu 24.04 LTS 和 Ubuntu 26.10。\n'; return; }
     (( $# == 0 )) || die "无效参数，请运行 bash install.sh --help"
     (( EUID == 0 )) || die "请运行 sudo bash install.sh"
     [[ -t 0 && -t 1 ]] || die "请在交互式 SSH 终端运行"
     export LC_ALL=C.UTF-8
     # Ubuntu owns this system file.
     . /etc/os-release
-    [[ ${ID:-} == ubuntu && ${VERSION_ID:-} == 24.04 ]] || die "首版支持 Ubuntu 24.04 LTS"
+    supports_ubuntu "${ID:-}" "${VERSION_ID:-}" || die "检测到 ${PRETTY_NAME:-未知系统}，安装器支持 Ubuntu 24.04 LTS 和 Ubuntu 26.10"
     [[ -d /run/systemd/system ]] || die "需要正在运行的 systemd"
     case "$(uname -m)" in
         x86_64) architecture=amd64 ;;
