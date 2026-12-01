@@ -1,0 +1,6 @@
+/hy2
+/dist/
+/bin/
+*.test
+coverage.out
+/install-v*.sh
