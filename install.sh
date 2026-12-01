@@ -198,8 +198,8 @@ install_main() {
     trap 'exit 143' TERM
     snapshot_install
 
-    command -v curl >/dev/null || { apt-get update; apt-get install -y curl ca-certificates; }
-    command -v ss >/dev/null || { apt-get update; apt-get install -y iproute2; }
+    command -v curl >/dev/null || { apt-get update; install_dependencies curl ca-certificates; }
+    command -v ss >/dev/null || { apt-get update; install_dependencies iproute2; }
     check_empty_port -ltn 80
     check_empty_port -ltn 443
     check_empty_port -ltn 28127
@@ -240,7 +240,7 @@ install_main() {
     fetch_manager
     systemctl is-enabled --quiet certbot.timer && timer_was_enabled=1 || true
     apt-get update
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-upgrade "${packages[@]}"
+    install_dependencies "${packages[@]}"
     modified=1
     systemctl stop caddy.service
     install -m 0644 /etc/caddy/Caddyfile "$workspace/original-Caddyfile"
@@ -355,7 +355,15 @@ installed_packages() {
     dpkg-query -W -f='${binary:Package} ${db:Status-Status}\n' | awk '$2=="installed"{sub(/:amd64$/, "", $1); print $1}' | LC_ALL=C sort -u
 }
 
+install_dependencies() {
+    local planned
+    planned=$(LC_ALL=C apt-get -s install --no-upgrade -- "$@")
+    awk '$1=="Inst"{sub(/:amd64$/, "", $2); print $2}' <<<"$planned" >>"$workspace/packages-planned"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-upgrade -- "$@"
+}
+
 snapshot_install() {
+    touch "$workspace/packages-planned"
     installed_packages >"$workspace/packages-before"
     apt-mark showauto >"$workspace/packages-auto"
     if [[ -f /etc/caddy/Caddyfile ]]; then cp -a -- /etc/caddy/Caddyfile "$workspace/caddy-before"; fi
@@ -380,7 +388,9 @@ record_install() {
         install -m 0600 "$workspace/$f" "$baseline/$f"
     done
     if [[ -f $workspace/caddy-before ]]; then cp -a -- "$workspace/caddy-before" "$baseline/Caddyfile"; fi
-    LC_ALL=C comm -13 "$workspace/packages-before" <(installed_packages) >"$baseline/packages-added"
+    LC_ALL=C comm -12 \
+        <(LC_ALL=C comm -13 "$workspace/packages-before" <(installed_packages)) \
+        <(LC_ALL=C sort -u "$workspace/packages-planned") >"$baseline/packages-added"
     sha256sum /etc/caddy/Caddyfile | awk '{print $1}' >"$baseline/caddy-after"
     if [[ ! -f $workspace/cert-existing ]]; then printf '%s\n' "$cert_name" >"$baseline/cert-created"; fi
 }
@@ -401,13 +411,15 @@ restore_unit() {
 
 remove_tagged_rules() {
     command -v ufw >/dev/null || return 0
-    local rules line port protocol
+    local rules line port protocol comment
     rules=$(LC_ALL=C ufw show added) || return 1
     while IFS= read -r line; do
-        if [[ $line =~ ^ufw[[:space:]]allow[[:space:]]([0-9]+)/(tcp|udp)[[:space:]]comment[[:space:]] ]] &&
-            [[ $line == *"hy2-managed-${BASH_REMATCH[1]}-${BASH_REMATCH[2]}"* ]]; then
-            port=${BASH_REMATCH[1]} protocol=${BASH_REMATCH[2]}
-            ufw --force delete allow "$port/$protocol" || return 1
+        if [[ $line =~ ^ufw[[:space:]]allow[[:space:]]([0-9]+)/(tcp|udp)[[:space:]]comment[[:space:]](.+)$ ]]; then
+            port=${BASH_REMATCH[1]} protocol=${BASH_REMATCH[2]} comment=${BASH_REMATCH[3]}
+            case $comment in
+                "hy2-managed-$port-$protocol"|"'hy2-managed-$port-$protocol'"|\"hy2-managed-$port-$protocol\")
+                    ufw --force delete allow "$port/$protocol" || return 1 ;;
+            esac
         fi
     done <<<"$rules"
 }
