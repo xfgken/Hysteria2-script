@@ -163,8 +163,7 @@ func quoteYAML(s string) string {
 }
 
 func clashYAML(c config, u account) string {
-	policy := strings.ReplaceAll(displayName(u.Name), ",", "，")
-	name := quoteYAML(policy + "-节点")
+	name := strings.ReplaceAll(displayName(u.Name), ",", "，")
 	return fmt.Sprintf(`mixed-port: 7890
 allow-lan: false
 mode: rule
@@ -181,12 +180,6 @@ proxies:
     obfs: salamander
     obfs-password: %s
 
-proxy-groups:
-  - name: %s
-    type: select
-    proxies:
-      - %s
-
 rules:
   - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
   - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
@@ -197,7 +190,7 @@ rules:
   - IP-CIDR6,fe80::/10,DIRECT,no-resolve
   - GEOIP,CN,DIRECT
   - %s
-`, name, c.Domain, c.Port, quoteYAML(u.Password), c.Domain, quoteYAML(c.Obfs), quoteYAML(policy), name, quoteYAML("MATCH,"+policy))
+`, quoteYAML(name), c.Domain, c.Port, quoteYAML(u.Password), c.Domain, quoteYAML(c.Obfs), quoteYAML("MATCH,"+name))
 }
 
 func runDaemon(ctx context.Context, c config) error {

@@ -85,6 +85,10 @@ func TestAccountLifecycleAndSubscription(t *testing.T) {
 			t.Fatalf("missing %q", s)
 		}
 	}
+	if !strings.Contains(got, `name: "hysteria2-手机: \"测试\""`) ||
+		strings.Contains(got, "-节点") || strings.Contains(got, "proxy-groups:") {
+		t.Fatalf("unexpected exported node name or proxy group")
+	}
 	if err := changeUser(db, u.ID, "token", c.Obfs); err != nil {
 		t.Fatal(err)
 	}

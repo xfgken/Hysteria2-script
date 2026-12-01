@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 027
 
-release_version=v0.1.3
+release_version=v0.1.4
 release_repo=xfgken/Hysteria2-script
 install_dir=/usr/local/libexec/hy2
 baseline=/etc/hy2/install-baseline
