@@ -1,0 +1,98 @@
+name: Build and publish
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hy2-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check source
+        run: |
+          bash -n install.sh
+          go vet ./...
+          go test -race -tags "sqlite_omit_load_extension netgo osusergo" ./...
+
+  build:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            cc: gcc
+          - arch: arm64
+            cc: aarch64-linux-gnu-gcc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Configure compiler
+        if: matrix.arch == 'arm64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      - name: Build standalone executable
+        env:
+          GOARCH: ${{ matrix.arch }}
+          CC: ${{ matrix.cc }}
+          CGO_ENABLED: '1'
+        run: |
+          release_tag=$(sed -n 's/^release_version=//p' install.sh)
+          if [[ $GITHUB_REF == refs/tags/* && ${GITHUB_REF#refs/tags/} != "$release_tag" ]]; then
+            echo 'The version in install.sh must match the release tag.' >&2
+            exit 1
+          fi
+          mkdir -p dist
+          go build -trimpath -tags "sqlite_omit_load_extension netgo osusergo" \
+            -ldflags "-s -w -X main.version=$release_tag -linkmode external -extldflags -static" \
+            -o "dist/hy2-linux-$GOARCH" .
+          cd dist
+          sha256sum "hy2-linux-$GOARCH" > "hy2-linux-$GOARCH.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hy2-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hy2-*
+          path: dist
+          merge-multiple: true
+      - name: Publish first build for this version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release_tag=$(sed -n 's/^release_version=//p' install.sh)
+          if gh release view "$release_tag" >/dev/null 2>&1; then
+            echo "$release_tag already exists."
+            exit 0
+          fi
+          gh release create "$release_tag" install.sh dist/* \
+            --target "$GITHUB_SHA" --title "Hysteria 2 管理 $release_tag" --generate-notes
