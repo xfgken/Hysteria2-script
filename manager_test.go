@@ -77,10 +77,10 @@ func TestAccountLifecycleAndSubscription(t *testing.T) {
 	}
 	path := "/sub/" + u.Token
 	code, got, headers := request(t, handler, "GET", path, "")
-	if code != 200 || headers.Get("Cache-Control") != "private, no-store" {
+	if code != 200 || !strings.Contains(headers.Get("Cache-Control"), "no-store") {
 		t.Fatalf("sub=%d %v", code, headers)
 	}
-	for _, s := range []string{c.Domain, u.Password, c.Obfs, `手机: \"测试\"`, "GEOIP,CN,DIRECT", "MATCH,境外代理"} {
+	for _, s := range []string{c.Domain, u.Password, c.Obfs, `手机: \"测试\"`, "GEOIP,CN,DIRECT", `MATCH,hysteria2-手机: \"测试\"`} {
 		if !strings.Contains(got, s) {
 			t.Fatalf("missing %q", s)
 		}
@@ -91,11 +91,22 @@ func TestAccountLifecycleAndSubscription(t *testing.T) {
 	if code, _, _ := request(t, handler, "GET", path, ""); code != 404 {
 		t.Fatal(code)
 	}
-	if err := changeUser(db, u.ID, "password", c.Obfs); err != nil {
-		t.Fatal(err)
-	}
 	if _, got, _ := request(t, handler, "POST", auth, body); !strings.Contains(got, `"ok":false`) {
 		t.Fatal(got)
+	}
+	updated, err := listUsers(db)
+	if err != nil || len(updated) != 1 || updated[0].Password == u.Password || updated[0].Token == u.Token {
+		t.Fatal("rotation did not replace both credentials", err)
+	}
+	if code, _, _ := request(t, handler, "GET", "/sub/"+updated[0].Token, ""); code != 200 {
+		t.Fatal(code)
+	}
+	newBody := fmt.Sprintf(`{"auth":%q}`, updated[0].Password)
+	if _, got, _ := request(t, handler, "POST", auth, newBody); !strings.Contains(got, credentialID(c, u.ID, updated[0].Password)) {
+		t.Fatal(got)
+	}
+	if err := changeUser(db, u.ID, "password", c.Obfs); err != nil {
+		t.Fatal(err)
 	}
 	if err := changeUser(db, u.ID, "delete", c.Obfs); err != nil {
 		t.Fatal(err)
@@ -105,7 +116,7 @@ func TestAccountLifecycleAndSubscription(t *testing.T) {
 		t.Fatal("delete failed", err)
 	}
 	var retired int
-	if err = db.QueryRow("SELECT count(*) FROM retired_credentials").Scan(&retired); err != nil || retired != 2 {
+	if err = db.QueryRow("SELECT count(*) FROM retired_credentials").Scan(&retired); err != nil || retired != 3 {
 		t.Fatal(retired, err)
 	}
 }
@@ -267,5 +278,38 @@ func TestLocalOverviewAuthorization(t *testing.T) {
 	}
 	if err := requestJSON(context.Background(), s.URL+"/overview", b.config.StatsKey, &v); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTrafficPersistsAcrossCredentialRotation(t *testing.T) {
+	db := testDB(t)
+	c := sampleConfig()
+	u := sampleUser(t, db)
+	legacy := strconv.FormatInt(u.ID, 10)
+	old := credentialID(c, u.ID, u.Password)
+	if _, err := saveTraffic(db, "same-core", map[string]counters{legacy: {Tx: 3, Rx: 7}, old: {Tx: 10, Rx: 20}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := changeUser(db, u.ID, "token", c.Obfs); err != nil {
+		t.Fatal(err)
+	}
+	users, err := listUsers(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newID := credentialID(c, u.ID, users[0].Password)
+	d, err := saveTraffic(db, "same-core", map[string]counters{legacy: {Tx: 3, Rx: 7}, old: {Tx: 13, Rx: 29}, newID: {Tx: 4, Rx: 18}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d[u.ID] != (counters{Tx: 3, Rx: 9}) {
+		t.Fatal(d)
+	}
+	users, err = listUsers(db)
+	if err != nil || users[0].Up != 20 || users[0].Down != 54 {
+		t.Fatal(users, err)
+	}
+	if displayName("Hysteria2-手机") != "hysteria2-手机" {
+		t.Fatal("duplicated name prefix")
 	}
 }

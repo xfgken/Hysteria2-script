@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -151,7 +152,13 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return runUI(c)
+		uiErr := runUI(c)
+		if errors.Is(uiErr, uninstallRequested) {
+			cmd := exec.Command("/bin/bash", "/usr/local/libexec/hy2/maintenance.sh", "--uninstall-confirmed")
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+			return cmd.Run()
+		}
+		return uiErr
 	case len(args) == 3 && args[0] == "configure":
 		return initConfig(args[1], args[2])
 	case len(args) == 3 && args[0] == "deploy-cert":

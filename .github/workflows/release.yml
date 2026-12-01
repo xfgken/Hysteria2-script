@@ -52,27 +52,15 @@ jobs:
     needs: [test, ubuntu-26-10]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        include:
-          - arch: amd64
-            cc: gcc
-          - arch: arm64
-            cc: aarch64-linux-gnu-gcc
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Configure compiler
-        if: matrix.arch == 'arm64'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
       - name: Build standalone executable
         env:
-          GOARCH: ${{ matrix.arch }}
-          CC: ${{ matrix.cc }}
+          GOARCH: amd64
+          CC: gcc
           CGO_ENABLED: '1'
         run: |
           release_tag=$(sed -n 's/^release_version=//p' install.sh)
@@ -88,7 +76,7 @@ jobs:
           sha256sum "hy2-linux-$GOARCH" > "hy2-linux-$GOARCH.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: hy2-${{ matrix.arch }}
+          name: hy2-amd64
           path: dist/*
           if-no-files-found: error
 

@@ -1,6 +1,6 @@
 # Hysteria 2 终端管理
 
-适用于全新 **Ubuntu 24.04 LTS 或 Ubuntu 26.10** VPS，支持 **amd64 / arm64**。安装后输入 `hy2` 管理用户、订阅、流量、连接日志和服务。
+适用于全新 **Ubuntu 24.04 LTS 或 Ubuntu 26.10** VPS，支持 **x86_64（amd64）**。安装后输入 `hy2` 管理用户、订阅、流量、连接日志和服务。
 
 ## 安装
 
@@ -13,11 +13,11 @@ sudo env HY2_LOCAL_BINARY="$PWD/bin/hy2-linux-$(dpkg --print-architecture)" bash
 
 准备一个子域名，例如 `v.xxxx.xx`，以及 VPS 的公网 IPv4。在服务商防火墙放行节点端口（默认 `443/UDP`）、证书验证端口（`80/TCP`）和订阅端口（`443/TCP`）。需要可交互的 SSH 终端及 root 或 sudo 权限。安装器检查已使用的端口和现有配置。
 
-在 [GitHub Releases](https://github.com/xfgken/Hysteria2-script/releases) 的 v0.1.1 发布页提供对应文件后，执行：
+在 [GitHub Releases](https://github.com/xfgken/Hysteria2-script/releases) 的 v0.1.2 发布页提供对应文件后，执行：
 
 ```bash
 curl -fL -o install.sh \
-  'https://github.com/xfgken/Hysteria2-script/releases/download/v0.1.1/install.sh'
+  'https://github.com/xfgken/Hysteria2-script/releases/download/v0.1.2/install.sh'
 sudo bash install.sh
 ```
 
@@ -32,17 +32,28 @@ sudo bash install.sh
 
 | 入口 | 内容 |
 | --- | --- |
-| 首页 | 在线状态、连接数、实时上传、实时下载和累计流量。每秒采样。数值变化时局部更新。 |
+| 首页 | 在线状态、连接数、实时上传、实时下载和累计流量。每 0.5 秒采样。数值变化时局部更新。 |
 | 1 用户管理 | 新建、删除用户，重置连接密码或订阅码。名称创建后固定。 |
 | 2 节点与订阅 | Clash HTTPS 链接、Hysteria 2 节点链接和唯一的 Clash 订阅二维码。 |
 | 3 流量详情 | 实时和累计上下行、总流量以及按北京时间汇总的近期用量。 |
 | 4 服务管理 | 查看状态、日志、证书和续期状态，设置 UDP 端口，重启核心和检查更新。 |
 | 5 用户连接日志 | 按用户查看接入、断开和时长，时区为北京时间，每页 20 条。 |
+| 6 卸载 | 输入 UNINSTALL 后停止服务，移除项目文件、账号和日志，并按安装记录还原系统设置。 |
 | 0 返回或退出 | 子页返回上一级，首页退出终端界面。 |
 
 账号的 8 位连接密码独立生成。8 位 Salamander 混淆密码全服共用。订阅链接结尾为个人的 6 位小写字母和数字码，示例 `https://v.xxxx.xx/sub/k7m2qx`。订阅返回完整 Mihomo 配置，默认局域网和中国大陆 IP 直连，其余流量走 Hysteria 2。订阅链接和节点链接均包含访问凭据，请按密码保管。
 
 每次打开 `hy2` 都检查官方核心的稳定版。更新开始后会重启核心，连接短暂中断。新版本启动或监听检查失败会恢复上一版核心。统计后台、核心和 Caddy 由 systemd 常驻，关系到公网访问的端口还需要云防火墙放行。
+
+旧版已安装的 VPS 使用同一脚本升级管理程序，保留账号、现有订阅网址、流量和证书：
+
+```bash
+sudo bash install.sh --upgrade
+```
+
+显示名称统一为 `hysteria2-自定义名称`。Clash 策略组使用该名称，内部节点名加 `-节点`，避免策略组和节点重名。重置订阅时同时更换节点密码，旧链接返回 404，已下载的旧配置也无法重新认证。
+
+卸载依赖首次安装前的记录。早期版本没有该记录，卸载时会保留无法确认归属的系统包和账户。云防火墙、DNS、系统和包管理日志由各自的平台管理。
 
 ## 开发和测试
 

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mattn/go-runewidth"
@@ -27,6 +29,9 @@ const (
 	red         = "\x1b[91m"
 	yellow      = "\x1b[93m"
 	clearScreen = "\x1b[2J\x1b[H"
+	appTitle    = "Hysteria 2 管理"
+	enterScreen = "\x1b[?1049h\x1b[?1007l"
+	leaveScreen = reset + "\x1b[?1007h\x1b[?1049l"
 )
 
 type ui struct {
@@ -46,7 +51,27 @@ func runUI(c config) error {
 		return err
 	}
 	defer db.Close()
-	fmt.Println("正在检查 Hysteria 2 更新……")
+	initial, err := term.GetState(int(os.Stdin.Fd()))
+	if err != nil {
+		return err
+	}
+	fmt.Print(enterScreen)
+	defer fmt.Print(leaveScreen)
+	signals := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	signal.Notify(signals, os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	defer close(done)
+	go func() {
+		select {
+		case <-done:
+		case <-signals:
+			term.Restore(int(os.Stdin.Fd()), initial)
+			fmt.Print(leaveScreen)
+			os.Exit(130)
+		}
+	}()
+	title("正在检查 Hysteria 2 更新")
 	status, ok := runUpdate(c)
 	m := ui{db: db, config: c, reader: bufio.NewReader(os.Stdin), status: status, upToDate: ok}
 	for {
@@ -67,6 +92,12 @@ func runUI(c config) error {
 			err = m.services()
 		case "5":
 			err = m.connections()
+		case "6":
+			var removed bool
+			removed, err = m.uninstall()
+			if removed {
+				return err
+			}
 		}
 		if err != nil {
 			if errors.Is(err, os.ErrClosed) {
@@ -174,10 +205,10 @@ func (m *ui) home() (string, error) {
 		return "", err
 	}
 	defer term.Restore(fd, state)
-	defer fmt.Print(reset + "\r\n")
+	defer fmt.Print(reset)
 	data := m.overview()
 	results := make(chan overviewData, 1)
-	next := time.Now().Add(time.Second)
+	next := time.Now().Add(refreshInterval)
 	pending := false
 	width, height := dims()
 	page := 0
@@ -187,7 +218,7 @@ func (m *ui) home() (string, error) {
 	draw := func(force bool) {
 		var out strings.Builder
 		compact := width < 66
-		room := max(1, height-12)
+		room := max(1, height-14)
 		page = min(page, max(0, (len(data.users)-1)/room))
 		start := page * room
 		end := min(start+room, len(data.users))
@@ -198,10 +229,10 @@ func (m *ui) home() (string, error) {
 		}
 		force = force || !slices.Equal(key, shownIDs)
 		shownIDs = key
-		prompt = min(height, max(2, 12+len(shown)))
+		prompt = min(height, max(2, 14+len(shown)))
 		if force {
 			out.WriteString(clearScreen)
-			writeCell(&out, cell{row: 1, col: 1, width: width, text: "Hysteria 2 管理", color: blue})
+			writeCell(&out, cell{row: 1, col: 1, width: width, text: appTitle, color: "\x1b[1m" + blue})
 			color := yellow
 			if m.upToDate {
 				color = green
@@ -221,16 +252,32 @@ func (m *ui) home() (string, error) {
 		if len(data.users) == 0 && data.err == nil {
 			now = append(now, cell{row: 5, col: 1, width: width, text: "暂无用户", color: gray})
 		}
-		if len(shown) > 0 && height >= 14 && width >= 35 {
+		if len(shown) > 0 && height >= 15 && width >= 42 {
 			labels := []string{"名称", "状态", "连接", "上传", "下载", "累计"}
-			widths := []int{max(8, width-52), 6, 5, 12, 12, 11}
+			widths := []int{width - 53, 5, 4, 11, 11, 15}
 			if compact {
-				widths = []int{max(6, width-39), 5, 4, 9, 9, 8}
+				widths = []int{width - 34, 4, 4, 7, 7, 5}
 			}
-			pos := 1
+			if force {
+				writeCell(&out, cell{4, 1, width, tableRule(widths, "┌", "┬", "┐"), gray, false})
+				writeCell(&out, cell{6, 1, width, tableRule(widths, "├", "┼", "┤"), gray, false})
+				writeCell(&out, cell{7 + len(shown), 1, width, tableRule(widths, "└", "┴", "┘"), gray, false})
+				for row := 5; row <= 6+len(shown); row++ {
+					if row == 6 {
+						continue
+					}
+					col := 1
+					for _, n := range widths {
+						writeCell(&out, cell{row, col, 1, "│", gray, false})
+						col += n + 1
+					}
+					writeCell(&out, cell{row, col, 1, "│", gray, false})
+				}
+			}
+			pos := 2
 			for i, label := range labels {
 				if force {
-					writeCell(&out, cell{4, pos, widths[i], label, gray, i > 0})
+					writeCell(&out, cell{5, pos, widths[i], label, gray, i > 0})
 				}
 				for line, u := range shown {
 					v := data.view.Users[u.ID]
@@ -241,17 +288,19 @@ func (m *ui) home() (string, error) {
 							status, color = "在线", green
 						}
 					}
-					values := []string{u.Name, status, n, rate(v.Up, data.view.TrafficOK), rate(v.Down, data.view.TrafficOK), amount(float64(u.Up) + float64(u.Down))}
+					values := []string{displayName(u.Name), status, n, rate(v.Up, data.view.TrafficOK), rate(v.Down, data.view.TrafficOK), amount(float64(u.Up) + float64(u.Down))}
 					paint := ""
 					if i == 0 {
 						paint = color
 					}
-					now = append(now, cell{5 + line, pos, widths[i], values[i], paint, i > 0})
+					now = append(now, cell{7 + line, pos, widths[i], values[i], paint, i > 0})
 				}
-				pos += widths[i]
+				pos += widths[i] + 1
 			}
+		} else if len(shown) > 0 {
+			now = append(now, cell{5, 1, width, "请扩大终端以查看用户表。", gray, false})
 		}
-		footer := max(6, 6+len(shown))
+		footer := max(8, 8+len(shown))
 		now = append(now, cell{footer, 1, width, fmt.Sprintf("总上传 %s  总下载 %s  累计 %s", rate(up, data.view.TrafficOK), rate(down, data.view.TrafficOK), amount(total)), gray, false})
 		if len(data.users) > room {
 			now = append(now, cell{footer + 1, 1, width, fmt.Sprintf("第 %d / %d 页   P 上一页 · N 下一页", page+1, (len(data.users)+room-1)/room), cyan, false})
@@ -259,7 +308,7 @@ func (m *ui) home() (string, error) {
 		if force && height >= 12 {
 			writeCell(&out, cell{prompt - 4, 1, width, strings.Repeat("─", width), gray, false})
 			writeCell(&out, cell{prompt - 3, 1, width, "1 用户管理    2 节点与订阅    3 流量详情", cyan, false})
-			writeCell(&out, cell{prompt - 2, 1, width, "4 服务管理    5 用户连接日志  0 退出", cyan, false})
+			writeCell(&out, cell{prompt - 2, 1, width, "4 服务管理    5 连接日志    6 卸载    0 退出", cyan, false})
 		}
 		if force {
 			previous = nil
@@ -294,7 +343,7 @@ func (m *ui) home() (string, error) {
 		}
 		previous = now
 		if force {
-			prefix := "请选择 [0–5] > "
+			prefix := "请选择 [0–6] > "
 			fmt.Fprintf(&out, "\x1b[%d;1H%s\x1b[K", prompt, prefix+input)
 		}
 		if out.Len() != 0 {
@@ -311,7 +360,7 @@ func (m *ui) home() (string, error) {
 		}
 		if !pending && time.Now().After(next) {
 			pending = true
-			next = time.Now().Add(time.Second)
+			next = time.Now().Add(refreshInterval)
 			statsKey := m.config.StatsKey
 			go func() { results <- m.overviewWithKey(statsKey) }()
 		}
@@ -320,7 +369,7 @@ func (m *ui) home() (string, error) {
 			width, height = w, h
 			draw(true)
 		}
-		key, err := terminalKey(fd, 90)
+		key, err := terminalKey(fd, 45)
 		if err != nil {
 			return "", err
 		}
@@ -333,12 +382,12 @@ func (m *ui) home() (string, error) {
 		case key == 'p' || key == 'P':
 			page = max(0, page-1)
 			draw(true)
-		case key >= '0' && key <= '5':
+		case key >= '0' && key <= '6':
 			input = string(key)
-			fmt.Printf("\x1b[%d;1H请选择 [0–5] > %s\x1b[K", prompt, input)
+			fmt.Printf("\x1b[%d;1H请选择 [0–6] > %s\x1b[K", prompt, input)
 		case key == 127 || key == 8:
 			input = ""
-			fmt.Printf("\x1b[%d;1H请选择 [0–5] > \x1b[K", prompt)
+			fmt.Printf("\x1b[%d;1H请选择 [0–6] > \x1b[K", prompt)
 		case (key == '\r' || key == '\n') && input != "":
 			return input, nil
 		}
@@ -380,9 +429,21 @@ func (m *ui) input(prompt string) (string, error) {
 	return strings.TrimSpace(line), nil
 }
 
-func title(name string) { fmt.Print(clearScreen, blue, name, reset, "\n\n") }
+func tableRule(widths []int, left, join, right string) string {
+	segments := make([]string, len(widths))
+	for i, width := range widths {
+		segments[i] = strings.Repeat("─", width)
+	}
+	return left + strings.Join(segments, join) + right
+}
+
+func title(name string) {
+	width, _ := dims()
+	fmt.Print(clearScreen, blue, "\x1b[1m", appTitle, reset, "\n", cyan, fit(name, max(1, width-1), false), reset, "\n", gray, strings.Repeat("─", max(1, width-1)), reset, "\n")
+}
 func (m *ui) notice(text, color string) {
-	fmt.Println(color + text + reset)
+	width, _ := dims()
+	fmt.Println(color + fit(safeText(text), max(1, width-1), false) + reset)
 	m.input("按回车返回 > ")
 }
 
@@ -391,18 +452,36 @@ func (m *ui) choose(name string) (account, bool, error) {
 	if err != nil {
 		return account{}, false, err
 	}
-	for {
+	for page := 0; ; {
 		title(name)
+		width, height := dims()
+		size := max(1, height-8)
+		page = min(page, max(0, (len(users)-1)/size))
+		start := page * size
+		end := min(len(users), start+size)
 		if len(users) == 0 {
 			fmt.Println("暂无用户")
 		}
-		for i, u := range users {
-			fmt.Printf("%s%d%s  %s\n", cyan, i+1, reset, u.Name)
+		cols := []int{6, max(1, width-10)}
+		fmt.Println(gray + tableRule(cols, "┌", "┬", "┐") + reset)
+		for i := start; i < end; i++ {
+			fmt.Printf("│%s│%s│\n", fit(strconv.Itoa(i+1), cols[0], true), fit(displayName(users[i].Name), cols[1], false))
 		}
-		fmt.Println(cyan + "0" + reset + "  返回")
-		value, err := m.input("\n请选择用户 > ")
+		fmt.Println(gray + tableRule(cols, "└", "┴", "┘") + reset)
+		if len(users) > size {
+			fmt.Printf("第 %d 页 · P 上一页 · N 下一页\n", page+1)
+		}
+		value, err := m.input("输入用户序号 · 0 返回 > ")
 		if err != nil || value == "0" {
 			return account{}, false, err
+		}
+		switch strings.ToLower(value) {
+		case "n":
+			page++
+			continue
+		case "p":
+			page = max(0, page-1)
+			continue
 		}
 		i, err := strconv.Atoi(value)
 		if err == nil && i >= 1 && i <= len(users) {
@@ -418,19 +497,7 @@ func (m *ui) users() error {
 		if data.err != nil {
 			return data.err
 		}
-		for _, u := range data.users {
-			color := gray
-			if data.view.OnlineOK {
-				color = red
-				if data.view.Users[u.ID].Connections > 0 {
-					color = green
-				}
-			}
-			fmt.Println(color + u.Name + reset)
-		}
-		if len(data.users) == 0 {
-			fmt.Println("暂无用户")
-		}
+		fmt.Printf("用户：%d 个\n", len(data.users))
 		fmt.Println("\n" + cyan + "1" + reset + " 新建用户    " + cyan + "2" + reset + " 管理已有用户    " + cyan + "0" + reset + " 返回")
 		key, err := m.input("> ")
 		if err != nil {
@@ -440,7 +507,7 @@ func (m *ui) users() error {
 		case "0":
 			return nil
 		case "1":
-			name, err := m.input("自定义名称 > ")
+			name, err := m.input("自定义名称 > " + namePrefix)
 			if err != nil {
 				return err
 			}
@@ -448,7 +515,7 @@ func (m *ui) users() error {
 				m.notice(err.Error(), red)
 				continue
 			}
-			fmt.Printf("名称：%s（创建后固定）\n连接密码和订阅码将自动生成。\n", name)
+			fmt.Printf("名称：%s（创建后固定）\n连接密码和订阅码将自动生成。\n", displayName(name))
 			ok, err := m.input("确认创建？ [y/N] > ")
 			if err != nil {
 				return err
@@ -469,7 +536,7 @@ func (m *ui) users() error {
 			if !ok {
 				continue
 			}
-			fmt.Printf("\n%s\n1 重置连接密码   2 重置订阅码   3 删除用户   0 返回\n", u.Name)
+			fmt.Printf("\n%s\n1 重置连接密码   2 重置订阅码   3 删除用户   0 返回\n", displayName(u.Name))
 			choice, err := m.input("> ")
 			if err != nil {
 				return err
@@ -478,6 +545,9 @@ func (m *ui) users() error {
 			op := ops[choice]
 			if op == "" {
 				continue
+			}
+			if op == "token" {
+				fmt.Println("旧链接和从中下载的节点密码都会失效，请重新导入。")
 			}
 			confirm, err := m.input("确认执行？ [y/N] > ")
 			if err != nil {
@@ -491,11 +561,9 @@ func (m *ui) users() error {
 				m.notice(err.Error(), red)
 				continue
 			}
-			if op != "token" {
-				if err = kick(m.config, u.ID); err != nil {
-					m.notice("操作成功，旧凭据已失效；断开现有连接失败："+err.Error(), yellow)
-					continue
-				}
+			if err = kickCredentials(m.config, []string{credentialID(m.config, u.ID, u.Password), strconv.FormatInt(u.ID, 10)}); err != nil {
+				m.notice("旧凭据已失效，后台会继续处理旧连接。", yellow)
+				continue
 			}
 			m.notice("操作成功", green)
 		}
@@ -507,16 +575,38 @@ func (m *ui) subscriptions() error {
 	if err != nil || !ok {
 		return err
 	}
-	title("节点与订阅 · " + u.Name)
+	name := "节点与订阅 · " + displayName(u.Name)
 	url := subURL(m.config, u)
-	fmt.Printf("Clash HTTPS 订阅：\n%s\n\nHysteria 2 节点：\n%s\n\n", url, nodeURL(m.config, u))
-	qr, err := qrcode.New(url, qrcode.Medium)
+	node := nodeURL(m.config, u)
+	qr, err := qrcode.New(url, qrcode.Low)
 	if err != nil {
 		return err
 	}
-	renderQR(qr.Bitmap())
-	_, err = m.input("\n0 返回 > ")
-	return err
+	pixels := qr.Bitmap()
+	for {
+		title(name)
+		width, height := dims()
+		fmt.Printf("Clash HTTPS 订阅：\n%s\nHysteria 2 节点：\n%s\n", url, node)
+		lines := 5 + (len(url)+max(1, width)-1)/max(1, width) + (len(node)+max(1, width)-1)/max(1, width)
+		if len(pixels) <= width && lines+(len(pixels)+1)/2+2 <= height {
+			renderQR(pixels)
+			_, err = m.input("0 返回 > ")
+			return err
+		}
+		key, err := m.input("1 查看订阅二维码 · 0 返回 > ")
+		if err != nil || key != "1" {
+			return err
+		}
+		title("Clash 订阅二维码")
+		if len(pixels) <= width && (len(pixels)+1)/2+4 <= height {
+			renderQR(pixels)
+		} else {
+			fmt.Println("请扩大终端后扫码，或复制订阅链接。")
+		}
+		if _, err = m.input("0 返回 > "); err != nil {
+			return err
+		}
+	}
 }
 
 func renderQR(pixels [][]bool) {
@@ -549,7 +639,7 @@ func (m *ui) traffic() error {
 	if err != nil || !ok {
 		return err
 	}
-	title("流量详情 · " + u.Name)
+	title("流量详情 · " + displayName(u.Name))
 	fmt.Println("实时上传：\n实时下载：\n累计上传：\n累计下载：\n累计流量：")
 	records, err := history(m.db, u.ID)
 	if err != nil {
@@ -557,7 +647,7 @@ func (m *ui) traffic() error {
 	}
 	_, h := dims()
 	fmt.Println("\n最近有用量的日期（北京时间）")
-	for _, line := range records[:min(len(records), max(0, h-12))] {
+	for _, line := range records[:min(len(records), max(0, h-14))] {
 		fmt.Println(line)
 	}
 	if len(records) == 0 {
@@ -576,7 +666,7 @@ func (m *ui) traffic() error {
 		var out strings.Builder
 		for i, value := range next {
 			if old[i] != value {
-				fmt.Fprintf(&out, "\x1b[%d;13H%s\x1b[K", 3+i, value)
+				fmt.Fprintf(&out, "\x1b[%d;13H%s\x1b[K", 4+i, value)
 				old[i] = value
 			}
 		}
@@ -596,7 +686,7 @@ func animated(update func()) error {
 	defer fmt.Print(reset + "\r\n")
 	last := time.Time{}
 	for {
-		if time.Since(last) >= time.Second {
+		if time.Since(last) >= refreshInterval {
 			update()
 			last = time.Now()
 		}
@@ -620,8 +710,10 @@ func (m *ui) connections() error {
 		return err
 	}
 	for page := 0; ; {
-		title("用户连接日志 · " + u.Name)
-		records, more, err := readSessions(m.db, u.ID, page)
+		title("用户连接日志 · " + displayName(u.Name))
+		_, height := dims()
+		pageSize := min(20, max(1, height-11))
+		records, more, err := readSessionPage(m.db, u.ID, page, pageSize)
 		if err != nil {
 			return err
 		}
@@ -629,12 +721,12 @@ func (m *ui) connections() error {
 		if len(records) == 0 {
 			fmt.Println("暂无连接记录")
 		}
-		fmt.Println("接入时间               断开时间               连接时长")
+		fmt.Println("│ 接入时间            │ 断开时间            │ 连接时长")
 		for _, s := range records {
 			fmt.Println(sessionLine(s))
 		}
 		fmt.Print("\n1 上一页    2 下一页    0 返回\n> ")
-		key, err := m.logKey(u.ID, page, records)
+		key, err := m.logKey(u.ID, page, pageSize, records)
 		if err != nil {
 			return err
 		}
@@ -660,16 +752,16 @@ func sessionLine(s session) string {
 	if s.Unknown != 0 {
 		end, color, duration = "断开时间未知", yellow, "—"
 	}
-	return fmt.Sprintf("%s%s%s    %s%s%s    %s", green, formatTime(s.Start), reset, color, fit(end, 19, false), reset, duration)
+	return fmt.Sprintf("│ %s%s%s │ %s%s%s │ %s", green, formatTime(s.Start), reset, color, fit(end, 19, false), reset, duration)
 }
 
-func (m *ui) logKey(id int64, page int, records []session) (string, error) {
+func (m *ui) logKey(id int64, page, pageSize int, records []session) (string, error) {
 	width, height := dims()
 	// Wrapping would make absolute output positions inaccurate on a narrow terminal.
 	if width < 61 || height < 10 {
 		return m.input("")
 	}
-	scroll := max(0, len(records)+8-height)
+	scroll := max(0, len(records)+9-height)
 	fd := int(os.Stdin.Fd())
 	state, err := term.MakeRaw(fd)
 	if err != nil {
@@ -683,16 +775,16 @@ func (m *ui) logKey(id int64, page int, records []session) (string, error) {
 		previous[i] = sessionLine(s)
 	}
 	for {
-		if time.Since(last) >= time.Second {
+		if time.Since(last) >= refreshInterval {
 			var out strings.Builder
-			fresh, _, err := readSessions(m.db, id, page)
+			fresh, _, err := readSessionPage(m.db, id, page, pageSize)
 			if err == nil {
 				for i := range records {
 					line := ""
 					if i < len(fresh) {
 						line = sessionLine(fresh[i])
 					}
-					if row := 6 + i - scroll; row > 0 && line != previous[i] {
+					if row := 7 + i - scroll; row > 0 && line != previous[i] {
 						fmt.Fprintf(&out, "\x1b[%d;1H%s\x1b[K", row, line)
 						previous[i] = line
 					}
@@ -779,7 +871,7 @@ func (m *ui) services() error {
 			if err != nil {
 				m.notice("无法读取服务日志", red)
 			} else {
-				m.notice(out, gray)
+				m.showLog(out)
 			}
 		case "4":
 			lock, err := adminLock()
@@ -835,4 +927,51 @@ func (m *ui) certDetails() {
 		fmt.Println("最近一次续期任务状态：" + strings.TrimSpace(result))
 	}
 	m.input("\n0 返回 > ")
+}
+
+func (m *ui) showLog(out string) {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	for page := 0; ; {
+		title("服务日志")
+		width, height := dims()
+		size := max(1, height-6)
+		page = min(page, max(0, (len(lines)-1)/size))
+		start := page * size
+		for _, line := range lines[start:min(start+size, len(lines))] {
+			fmt.Println(fit(safeText(line), max(1, width-1), false))
+		}
+		answer, err := m.input("P 上一页 · N 下一页 · 0 返回 > ")
+		if err != nil || answer == "0" {
+			return
+		}
+		switch strings.ToLower(answer) {
+		case "n":
+			page++
+		case "p":
+			page = max(0, page-1)
+		}
+	}
+}
+
+func safeText(text string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 32 || (r >= 127 && r < 160) {
+			return -1
+		}
+		return r
+	}, text)
+}
+
+var uninstallRequested = errors.New("uninstall requested")
+
+func (m *ui) uninstall() (bool, error) {
+	title("卸载")
+	fmt.Println(red + "这会删除所有用户、连接日志、证书和本程序的服务配置。" + reset)
+	fmt.Println("已有服务配置和系统依赖按安装时记录还原。")
+	fmt.Println("旧版安装的系统依赖可能需要手动清理。")
+	answer, err := m.input("输入 UNINSTALL 确认 · 0 返回 > ")
+	if err != nil || answer != "UNINSTALL" {
+		return false, err
+	}
+	return true, uninstallRequested
 }

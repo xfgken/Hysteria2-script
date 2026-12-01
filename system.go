@@ -546,17 +546,9 @@ func changePort(c config, newPort int) (config, error) {
 	return next, removeFirewall(c.Port, "udp")
 }
 
-func kick(c config, id int64) error {
-	return kickAccounts(c, []int64{id})
-}
-
-func kickAccounts(c config, ids []int64) error {
+func kickCredentials(c config, names []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	names := make([]string, len(ids))
-	for i, id := range ids {
-		names[i] = strconv.FormatInt(id, 10)
-	}
 	body, err := json.Marshal(names)
 	if err != nil {
 		return err

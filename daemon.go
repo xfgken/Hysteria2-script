@@ -3,7 +3,10 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -106,11 +109,21 @@ func (b *backend) auth(w http.ResponseWriter, r *http.Request) {
 		mustJSON(w, map[string]bool{"ok": false})
 		return
 	}
-	mustJSON(w, map[string]any{"ok": true, "id": strconv.FormatInt(id, 10)})
+	mustJSON(w, map[string]any{"ok": true, "id": credentialID(b.config, id, payload.Auth)})
 }
 
+func credentialID(c config, id int64, password string) string {
+	accountID := strconv.FormatInt(id, 10)
+	h := hmac.New(sha256.New, []byte(c.StatsKey))
+	h.Write([]byte(accountID + ":" + password))
+	return accountID + "." + hex.EncodeToString(h.Sum(nil)[:12])
+}
+
+const refreshInterval = 500 * time.Millisecond
+
 func (b *backend) subscribe(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Cache-Control", "private, no-store, max-age=0, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
 	if forwarded := r.Header.Get("X-Forwarded-For"); net.ParseIP(ip).IsLoopback() && forwarded != "" {
@@ -150,7 +163,8 @@ func quoteYAML(s string) string {
 }
 
 func clashYAML(c config, u account) string {
-	name := quoteYAML("HY2 · " + u.Name)
+	policy := strings.ReplaceAll(displayName(u.Name), ",", "，")
+	name := quoteYAML(policy + "-节点")
 	return fmt.Sprintf(`mixed-port: 7890
 allow-lan: false
 mode: rule
@@ -168,7 +182,7 @@ proxies:
     obfs-password: %s
 
 proxy-groups:
-  - name: "境外代理"
+  - name: %s
     type: select
     proxies:
       - %s
@@ -182,8 +196,8 @@ rules:
   - IP-CIDR6,fc00::/7,DIRECT,no-resolve
   - IP-CIDR6,fe80::/10,DIRECT,no-resolve
   - GEOIP,CN,DIRECT
-  - MATCH,境外代理
-`, name, c.Domain, c.Port, quoteYAML(u.Password), c.Domain, quoteYAML(c.Obfs), name)
+  - %s
+`, name, c.Domain, c.Port, quoteYAML(u.Password), c.Domain, quoteYAML(c.Obfs), quoteYAML(policy), name, quoteYAML("MATCH,"+policy))
 }
 
 func runDaemon(ctx context.Context, c config) error {
@@ -264,7 +278,7 @@ func invocation(ctx context.Context) string {
 }
 
 func (b *backend) poll(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(refreshInterval)
 	defer ticker.Stop()
 	var previousTime time.Time
 	var previousGeneration string
@@ -289,19 +303,23 @@ func (b *backend) poll(ctx context.Context) {
 			wait.Wait()
 			if gen == invocation(ctx) {
 				result.OnlineOK = onlineErr == nil
-				var removed []int64
+				var retired []string
 				for key, count := range online {
 					if id, ok := userID(key); ok && count > 0 {
-						result.Users[id] = liveUser{Connections: count}
-						var deleted int
-						if b.db.QueryRow(`SELECT deleted FROM users WHERE id=?`, id).Scan(&deleted) == nil && deleted == 1 {
-							removed = append(removed, id)
+						var password string
+						err := b.db.QueryRow(`SELECT password FROM users WHERE id=? AND deleted=0`, id).Scan(&password)
+						if errors.Is(err, sql.ErrNoRows) || (err == nil && key != credentialID(b.config, id, password)) {
+							retired = append(retired, key)
+							continue
+						}
+						if err == nil {
+							result.Users[id] = liveUser{Connections: count}
 						}
 					}
 				}
-				if len(removed) > 0 {
+				if len(retired) > 0 {
 					// The upstream kick is consumed by one connection on its next transfer.
-					if err := kickAccounts(b.config, removed); err != nil && ctx.Err() == nil {
+					if err := kickCredentials(b.config, retired); err != nil && ctx.Err() == nil {
 						log.Print("断开已删除账号：", err)
 					}
 				}

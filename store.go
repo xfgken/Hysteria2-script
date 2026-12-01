@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id, started DESC, id DESC);
 CREATE INDEX IF NOT EXISTS sessions_active ON sessions(generation, user_id, addr) WHERE ended=0 AND unknown=0;
 CREATE TABLE IF NOT EXISTS journal_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS traffic_baselines (auth_id TEXT PRIMARY KEY, generation TEXT NOT NULL, tx INTEGER NOT NULL, rx INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS retired_credentials (kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,value));
 `
 
@@ -101,6 +102,15 @@ func listUsers(db *sql.DB) ([]account, error) {
 	return users, rows.Err()
 }
 
+const namePrefix = "hysteria2-"
+
+func displayName(name string) string {
+	if strings.HasPrefix(strings.ToLower(name), namePrefix) {
+		return namePrefix + name[len(namePrefix):]
+	}
+	return namePrefix + name
+}
+
 func validateName(name string) error {
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 32 {
 		return errors.New("名称长度须为 1–32 个字符")
@@ -114,7 +124,7 @@ func validateName(name string) error {
 }
 
 func createUser(db *sql.DB, name, obfs string) error {
-	name = strings.TrimSpace(name)
+	name = strings.TrimSpace(displayName(strings.TrimSpace(name))[len(namePrefix):])
 	if err := validateName(name); err != nil {
 		return err
 	}
@@ -124,7 +134,7 @@ func createUser(db *sql.DB, name, obfs string) error {
 	}
 	defer tx.Rollback()
 	var exists int
-	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE deleted=0 AND name=?)`, name).Scan(&exists); err != nil {
+	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE deleted=0 AND (name=? OR (lower(substr(name,1,10))=? AND substr(name,11)=?)))`, name, namePrefix, name).Scan(&exists); err != nil {
 		return err
 	}
 	if exists != 0 {
@@ -180,26 +190,26 @@ func changeUser(db *sql.DB, id int64, action, obfs string) error {
 		// Keep historical data and retire the credentials so they cannot be assigned again.
 		result, err = tx.Exec(`UPDATE users SET deleted=1 WHERE id=? AND deleted=0`, id)
 	case "password", "token":
-		excluded := obfs
 		if action == "token" {
-			excluded = ""
+			token, err := uniqueCredential(tx, true, "")
+			if err != nil {
+				return err
+			}
+			if _, err = tx.Exec(`INSERT INTO retired_credentials SELECT 'token',token FROM users WHERE id=? AND deleted=0`, id); err != nil {
+				return err
+			}
+			if _, err = tx.Exec(`UPDATE users SET token=? WHERE id=? AND deleted=0`, token, id); err != nil {
+				return err
+			}
 		}
-		value, genErr := uniqueCredential(tx, action == "token", excluded)
+		value, genErr := uniqueCredential(tx, false, obfs)
 		if genErr != nil {
 			return genErr
 		}
-		statement := `UPDATE users SET password=? WHERE id=? AND deleted=0`
-		if action == "token" {
-			statement = `UPDATE users SET token=? WHERE id=? AND deleted=0`
-		}
-		archive := `INSERT INTO retired_credentials SELECT 'password',password FROM users WHERE id=? AND deleted=0`
-		if action == "token" {
-			archive = `INSERT INTO retired_credentials SELECT 'token',token FROM users WHERE id=? AND deleted=0`
-		}
-		if _, err = tx.Exec(archive, id); err != nil {
+		if _, err = tx.Exec(`INSERT INTO retired_credentials SELECT 'password',password FROM users WHERE id=? AND deleted=0`, id); err != nil {
 			return err
 		}
-		result, err = tx.Exec(statement, value, id)
+		result, err = tx.Exec(`UPDATE users SET password=? WHERE id=? AND deleted=0`, value, id)
 	default:
 		return errors.New("未知账号操作")
 	}
@@ -217,6 +227,7 @@ func changeUser(db *sql.DB, id int64, action, obfs string) error {
 }
 
 func userID(id string) (int64, bool) {
+	id, _, _ = strings.Cut(id, ".")
 	value, err := strconv.ParseInt(id, 10, 64)
 	return value, err == nil && value > 0 && strconv.FormatInt(value, 10) == id
 }
@@ -243,6 +254,16 @@ func saveTraffic(db *sql.DB, generation string, samples map[string]counters, at 
 		if err != nil {
 			return nil, err
 		}
+		if strings.Contains(key, ".") {
+			previous = ""
+			err = tx.QueryRow(`SELECT generation,tx,rx FROM traffic_baselines WHERE auth_id=?`, key).Scan(&previous, &up, &down)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			if _, err = tx.Exec(`INSERT INTO traffic_baselines VALUES(?,?,?,?) ON CONFLICT(auth_id) DO UPDATE SET generation=excluded.generation,tx=excluded.tx,rx=excluded.rx`, key, generation, sample.Tx, sample.Rx); err != nil {
+				return nil, err
+			}
+		}
 		delta := sample
 		if generation == previous {
 			if sample.Tx >= up {
@@ -251,9 +272,14 @@ func saveTraffic(db *sql.DB, generation string, samples map[string]counters, at 
 			if sample.Rx >= down {
 				delta.Rx -= down
 			}
-			deltas[id] = delta
+			total := deltas[id]
+			deltas[id] = counters{Tx: total.Tx + delta.Tx, Rx: total.Rx + delta.Rx}
 		}
-		_, err = tx.Exec(`UPDATE users SET uploaded=uploaded+?,downloaded=downloaded+?,last_upload=?,last_download=?,generation=? WHERE id=?`, delta.Tx, delta.Rx, sample.Tx, sample.Rx, generation, id)
+		if strings.Contains(key, ".") {
+			_, err = tx.Exec(`UPDATE users SET uploaded=uploaded+?,downloaded=downloaded+? WHERE id=?`, delta.Tx, delta.Rx, id)
+		} else {
+			_, err = tx.Exec(`UPDATE users SET uploaded=uploaded+?,downloaded=downloaded+?,last_upload=?,last_download=?,generation=? WHERE id=?`, delta.Tx, delta.Rx, sample.Tx, sample.Rx, generation, id)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -269,7 +295,7 @@ func saveTraffic(db *sql.DB, generation string, samples map[string]counters, at 
 
 func nodeURL(c config, u account) string {
 	params := url.Values{"sni": {c.Domain}, "obfs": {"salamander"}, "obfs-password": {c.Obfs}}
-	return (&url.URL{Scheme: "hysteria2", User: url.User(u.Password), Host: net.JoinHostPort(c.Domain, strconv.Itoa(c.Port)), Path: "/", RawQuery: params.Encode(), Fragment: u.Name}).String()
+	return (&url.URL{Scheme: "hysteria2", User: url.User(u.Password), Host: net.JoinHostPort(c.Domain, strconv.Itoa(c.Port)), Path: "/", RawQuery: params.Encode(), Fragment: displayName(u.Name)}).String()
 }
 
 func subURL(c config, u account) string {
@@ -307,8 +333,12 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 }
 
 func readSessions(db *sql.DB, id int64, page int) ([]session, bool, error) {
+	return readSessionPage(db, id, page, 20)
+}
+
+func readSessionPage(db *sql.DB, id int64, page, size int) ([]session, bool, error) {
 	rows, err := db.Query(`SELECT started,ended,unknown FROM sessions WHERE user_id=?
-ORDER BY (ended=0 AND unknown=0) DESC, started DESC, id DESC LIMIT 21 OFFSET ?`, id, page*20)
+ORDER BY (ended=0 AND unknown=0) DESC, started DESC, id DESC LIMIT ? OFFSET ?`, id, size+1, page*size)
 	if err != nil {
 		return nil, false, err
 	}
@@ -324,8 +354,8 @@ ORDER BY (ended=0 AND unknown=0) DESC, started DESC, id DESC LIMIT 21 OFFSET ?`,
 	if err = rows.Err(); err != nil {
 		return nil, false, err
 	}
-	if len(result) > 20 {
-		return result[:20], true, nil
+	if len(result) > size {
+		return result[:size], true, nil
 	}
 	return result, false, nil
 }

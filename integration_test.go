@@ -155,7 +155,7 @@ socks5:
   listen: "127.0.0.1:%d"
 `, c.Port, u.Password, c.Domain, certPath, c.Obfs, socks))
 	startProcess(t, core, "client", "--config", clientConfig)
-	id := strconv.FormatInt(u.ID, 10)
+	id := credentialID(c, u.ID, u.Password)
 	eventually(t, func() bool {
 		return requestJSON(context.Background(), statsURL+"/online", c.StatsKey, &online) == nil && online[id] == 1
 	})
@@ -243,8 +243,31 @@ https://%s:%d {
 	if out, err := verify.CombinedOutput(); err != nil {
 		t.Fatalf("Mihomo rejected the subscription: %v\n%s", err, out)
 	}
-	if err := changeUser(store, u.ID, "password", c.Obfs); err != nil {
+	if err := changeUser(store, u.ID, "token", c.Obfs); err != nil {
 		t.Fatal(err)
+	}
+	checkURL := func(address string) string {
+		t.Helper()
+		cmd := exec.Command("curl", "-sS", "--max-time", "3", "--noproxy", "*", "--cacert", certPath, "--resolve", fmt.Sprintf("%s:%d:127.0.0.1", c.Domain, https), "-o", "/dev/null", "-w", "%{http_code}", address)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatal(err, string(out))
+		}
+		return string(out)
+	}
+	if code := checkURL(subAddress); code != "404" {
+		t.Fatalf("retired subscription HTTP %s", code)
+	}
+	changed, err := listUsers(store)
+	if err != nil || len(changed) != 1 {
+		t.Fatal("load rotation", err)
+	}
+	newer := fmt.Sprintf("https://%s:%d/sub/%s", c.Domain, https, changed[0].Token)
+	if code := checkURL(newer); code != "200" {
+		t.Fatalf("new subscription HTTP %s", code)
+	}
+	if _, body, _ := request(t, b.handler(), "POST", "/auth/"+c.AuthKey, fmt.Sprintf(`{"auth":%q}`, u.Password)); !strings.Contains(body, `"ok":false`) {
+		t.Fatal("cached node can still authenticate")
 	}
 	payload := fmt.Sprintf("[%q]", id)
 	req, err := http.NewRequest(http.MethodPost, statsURL+"/kick", strings.NewReader(payload))
