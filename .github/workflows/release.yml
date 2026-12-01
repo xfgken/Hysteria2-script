@@ -26,6 +26,24 @@ jobs:
         run: |
           bash -n install.sh
           bash -c 'source ./install.sh; supports_ubuntu ubuntu 24.04 && supports_ubuntu ubuntu 26.10 && ! supports_ubuntu debian 13 && ! supports_ubuntu ubuntu 22.04'
+          bash -c '
+            set -eu
+            temp=$(mktemp -d)
+            trap "rm -rf \"$temp\"" EXIT
+            source ./install.sh
+            file="$temp/caddy/Caddyfile"
+            backup="$temp/backup"
+            prepare_caddyfile "$file" "$backup"
+            test -d "$temp/caddy" && test ! -e "$backup"
+            printf "managed" >"$file"
+            restore_caddyfile "$file" "$backup"
+            test ! -e "$file"
+            printf "original" >"$file"
+            prepare_caddyfile "$file" "$backup"
+            printf "managed" >"$file"
+            restore_caddyfile "$file" "$backup"
+            test "$(cat "$file")" = original
+          '
           go vet ./...
           go test -race -tags "sqlite_omit_load_extension netgo osusergo" ./...
 

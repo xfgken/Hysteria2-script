@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 027
 
-release_version=v0.1.2
+release_version=v0.1.3
 release_repo=xfgken/Hysteria2-script
 install_dir=/usr/local/libexec/hy2
 baseline=/etc/hy2/install-baseline
@@ -129,6 +129,23 @@ RestartSec=3
 UNIT
 }
 
+prepare_caddyfile() {
+    local target=$1 backup=$2
+    mkdir -p -- "$(dirname -- "$target")"
+    if [[ -f $target ]]; then
+        cp -a -- "$target" "$backup"
+    fi
+}
+
+restore_caddyfile() {
+    local target=$1 backup=$2
+    if [[ -f $backup ]]; then
+        cp -a -- "$backup" "$target"
+    else
+        rm -f -- "$target"
+    fi
+}
+
 cleanup() {
     local rc=$?
     trap - EXIT
@@ -143,8 +160,9 @@ cleanup() {
         done
         rm -f /usr/local/bin/hy2 /etc/systemd/system/hy2-manager.service /etc/systemd/system/hy2-core.service
         rm -f /etc/systemd/system/caddy.service.d/90-hy2.conf /etc/letsencrypt/renewal-hooks/deploy/hy2-cert-deploy
-        if [[ -f $workspace/original-Caddyfile ]]; then
-            install -m 0644 "$workspace/original-Caddyfile" /etc/caddy/Caddyfile
+        if (( caddyfile_changed )); then
+            restore_caddyfile /etc/caddy/Caddyfile "$workspace/original-Caddyfile" ||
+                printf '无法恢复安装前的 Caddy 配置。\n' >&2
         fi
         rm -rf -- /etc/hy2 "$install_dir"
         systemctl daemon-reload || true
@@ -180,6 +198,7 @@ install_main() {
         --upgrade) upgrade_manager; return ;;
         --uninstall|--uninstall-confirmed) uninstall_manager "$mode"; return ;;
     esac
+    [[ ! -L /etc/caddy/Caddyfile ]] || die "检测到 Caddyfile 符号链接，请保留现有 Caddy 配置"
     if [[ -e /etc/caddy/Caddyfile ]]; then
         package_hash=$(dpkg-query -W -f='${Conffiles}' caddy 2>/dev/null | awk '$1=="/etc/caddy/Caddyfile"{print $2}') || true
         local_hash=$(md5sum /etc/caddy/Caddyfile)
@@ -191,6 +210,7 @@ install_main() {
     done
     workspace=$(mktemp -d)
     modified=0
+    caddyfile_changed=0
     timer_was_enabled=0
     firewall_added=()
     trap cleanup EXIT
@@ -243,7 +263,7 @@ install_main() {
     install_dependencies "${packages[@]}"
     modified=1
     systemctl stop caddy.service
-    install -m 0644 /etc/caddy/Caddyfile "$workspace/original-Caddyfile"
+    prepare_caddyfile /etc/caddy/Caddyfile "$workspace/original-Caddyfile"
     getent group hy2tls >/dev/null || groupadd --system hy2tls
     id hy2mgr >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin hy2mgr
     id hy2core >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin hy2core
@@ -260,6 +280,7 @@ install_main() {
 
     write_units
     umask 022
+    caddyfile_changed=1
     layout_caddy bootstrap >/etc/caddy/Caddyfile
     caddy validate --config /etc/caddy/Caddyfile
     systemctl daemon-reload
